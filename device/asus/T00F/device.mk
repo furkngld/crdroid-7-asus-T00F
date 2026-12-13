@@ -16,6 +16,9 @@
 
 BOARD_TOUCHSCREEN_DRIVER := synaptics_dsx
 
+# ASUS Zenfone 5 (T00F/T00J) shipped on Android 5.0 (API 21); required by crDroid soong_config.mk
+PRODUCT_SHIPPING_API_LEVEL := 21
+
 DEVICE_PACKAGE_OVERLAYS := \
     device/asus/T00F/overlay
 
