@@ -115,12 +115,12 @@ jobs:
           sudo docker system prune -af --volumes || true
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            bc bison build-essential cpio curl flex g++-multilib gcc-multilib \
+            bc bison build-essential ccache cpio curl flex g++-multilib gcc-multilib \
             git git-lfs gnupg gperf imagemagick lib32ncurses5-dev \
             lib32readline-dev lib32z1-dev libelf-dev liblz4-tool libncurses5 \
             libncurses5-dev libsdl1.2-dev libssl-dev libxml2 libxml2-utils \
             lzop pngcrush python3 python-is-python3 rsync schedtool \
-            squashfs-tools unzip xsltproc zip zlib1g-dev
+            squashfs-tools unzip xsltproc zip zlib1g-dev zstd
           sudo apt-get clean
           sudo rm -rf /var/lib/apt/lists/*
           nproc
@@ -134,22 +134,33 @@ jobs:
           if [ "${RUNNER_ENVIRONMENT:-}" = "self-hosted" ]; then
             CRDROID_DIR="${CRDROID_WORKDIR:-$HOME/crdroid-11-ci}"
             CCACHE_DIR="${CCACHE_DIR:-$HOME/.ccache-crdroid11}"
+            CCACHE_MAX="35G"
             USE_CCACHE_VAL="1"
           else
             CRDROID_DIR="/tmp/crdroid-11"
-            CCACHE_DIR=""
-            USE_CCACHE_VAL="0"
+            CCACHE_DIR="/tmp/ccache-crdroid7"
+            CCACHE_MAX="8G"
+            USE_CCACHE_VAL="1"
           fi
-          mkdir -p "$CRDROID_DIR" "$HOME/.local/bin"
-          [ -n "$CCACHE_DIR" ] && mkdir -p "$CCACHE_DIR"
+          mkdir -p "$CRDROID_DIR" "$HOME/.local/bin" "$CCACHE_DIR"
           if ! command -v repo >/dev/null 2>&1; then
             curl -fsSL https://storage.googleapis.com/git-repo-downloads/repo -o "$HOME/.local/bin/repo"
             chmod +x "$HOME/.local/bin/repo"
           fi
           echo "crdroid_dir=$CRDROID_DIR" >> "$GITHUB_OUTPUT"
           echo "ccache_dir=$CCACHE_DIR" >> "$GITHUB_OUTPUT"
+          echo "ccache_max=$CCACHE_MAX" >> "$GITHUB_OUTPUT"
           echo "use_ccache=$USE_CCACHE_VAL" >> "$GITHUB_OUTPUT"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Restore ccache from GitHub Actions cache (GitHub-hosted)
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache/restore@v4
+        with:
+          path: /tmp/ccache-crdroid7
+          key: crdroid7-t00f-ccache-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            crdroid7-t00f-ccache-
 
       - name: Sync crDroid 7 (Android 11.0) source tree
         run: |
@@ -230,8 +241,17 @@ jobs:
           export USE_CCACHE="${{ steps.paths.outputs.use_ccache }}"
           if [ "$USE_CCACHE" = "1" ] && [ -n "${{ steps.paths.outputs.ccache_dir }}" ]; then
             export CCACHE_DIR="${{ steps.paths.outputs.ccache_dir }}"
+            export CCACHE_BASEDIR="$CRDROID_DIR"
+            export CCACHE_COMPRESS=1
+            export CCACHE_COMPRESSLEVEL=6
+            export CCACHE_NOHASHDIR=1
+            export CCACHE_SLOPPINESS="time_macros,include_file_mtime,file_macro"
             export CCACHE_EXEC="$(command -v ccache || true)"
-            [ -n "$CCACHE_EXEC" ] && ccache -M 35G || true
+            if [ -n "$CCACHE_EXEC" ]; then
+              ccache -M "${{ steps.paths.outputs.ccache_max }}"
+              ccache -z || true
+              ccache -s || true
+            fi
           fi
 
           BUILD_TYPE="${{ inputs.build_type || 'userdebug' }}"
@@ -257,6 +277,7 @@ jobs:
 
           mka bacon -j"$JOBS"
           set -u
+          [ -n "${CCACHE_EXEC:-}" ] && ccache -s || true
 
           df -h || true
           PRODUCT_OUT_DIR="$CRDROID_DIR/out/target/product/T00F"
@@ -313,6 +334,13 @@ jobs:
 
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "zip_name=$ZIP_NAME" >> "$GITHUB_OUTPUT"
+
+      - name: Save ccache to GitHub Actions cache (GitHub-hosted)
+        if: always() && runner.environment == 'github-hosted' && steps.build.outcome != 'skipped'
+        uses: actions/cache/save@v4
+        with:
+          path: /tmp/ccache-crdroid7
+          key: crdroid7-t00f-ccache-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Publish GitHub Release with ROM ZIP
         uses: softprops/action-gh-release@v2
