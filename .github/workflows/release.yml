@@ -1,0 +1,326 @@
+name: Build & Auto-Release crDroid 7 (Android 11) ROM ZIP (T00F / T00J)
+
+on:
+  push:
+    branches:
+      - main
+    paths-ignore:
+      - 'README.md'
+      - '**/*.md'
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Release tag (e.g. v7.39-20261213). Leave empty for auto date tag.'
+        required: false
+        default: ''
+      build_type:
+        description: 'crDroid build variant'
+        required: true
+        type: choice
+        default: 'userdebug'
+        options:
+          - userdebug
+          - user
+      runner:
+        description: 'Runner label (ubuntu-22.04 cloud runner or self-hosted)'
+        required: true
+        type: choice
+        default: 'ubuntu-22.04'
+        options:
+          - ubuntu-22.04
+          - self-hosted
+      clean_build:
+        description: 'Run make installclean before building (self-hosted)'
+        required: false
+        type: boolean
+        default: false
+      jobs:
+        description: 'Parallel build jobs (0 = auto nproc)'
+        required: false
+        default: '0'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: crdroid-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-and-release:
+    name: Build & Release crDroid 7.39 (T00F/T00J)
+    runs-on: ${{ inputs.runner || 'ubuntu-22.04' }}
+    timeout-minutes: 360
+
+    env:
+      BUILD_USERNAME: furkngld
+      BUILD_HOSTNAME: github
+      KBUILD_BUILD_USER: furkngld
+      KBUILD_BUILD_HOST: github
+      GOGC: '50'
+      LANG: C
+
+    steps:
+      - name: Checkout device/kernel/vendor/patches repository
+        uses: actions/checkout@v4
+        with:
+          path: repo
+
+      - name: Free maximum disk space & install build dependencies (GitHub-hosted)
+        if: runner.environment == 'github-hosted'
+        run: |
+          set -euxo pipefail
+          sudo swapoff -a || true
+          sudo rm -f /mnt/swapfile /swapfile || true
+          sudo rm -rf \
+            /usr/share/dotnet \
+            /opt/ghc \
+            /opt/az \
+            /opt/microsoft \
+            /opt/hostedtoolcache/CodeQL \
+            /opt/hostedtoolcache/go \
+            /opt/hostedtoolcache/node \
+            /opt/hostedtoolcache/PyPy \
+            /opt/hostedtoolcache/Ruby \
+            /opt/hostedtoolcache/Java_* \
+            /opt/hostedtoolcache/boost \
+            /opt/hostedtoolcache/Python \
+            /usr/local/lib/android \
+            /usr/local/lib/node_modules \
+            /usr/local/share/boost \
+            /usr/local/share/chromium \
+            /usr/local/share/powershell \
+            /usr/local/share/phantomjs \
+            /usr/local/share/vcpkg \
+            /usr/local/graalvm \
+            /usr/local/aws-cli \
+            /usr/local/aws-sam-cli \
+            /usr/local/google-cloud-sdk \
+            /usr/lib/google-cloud-sdk \
+            /usr/lib/jvm/temurin-* \
+            /usr/lib/jvm/zulu-* \
+            /usr/share/miniconda \
+            /usr/share/swift \
+            /usr/share/rust \
+            /usr/share/sbt \
+            /usr/share/gradle* \
+            /usr/share/apache-maven* \
+            /usr/share/kotlinc \
+            /usr/local/.ghcup \
+            /usr/local/julia* \
+            /home/runner/.rustup \
+            /home/runner/.cargo || true
+          sudo docker system prune -af --volumes || true
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bc bison build-essential cpio curl flex g++-multilib gcc-multilib \
+            git git-lfs gnupg gperf imagemagick lib32ncurses5-dev \
+            lib32readline-dev lib32z1-dev libelf-dev liblz4-tool libncurses5 \
+            libncurses5-dev libsdl1.2-dev libssl-dev libxml2 libxml2-utils \
+            lzop pngcrush python3 python-is-python3 rsync schedtool \
+            squashfs-tools unzip xsltproc zip zlib1g-dev
+          sudo apt-get clean
+          sudo rm -rf /var/lib/apt/lists/*
+          nproc
+          free -h
+          df -h
+
+      - name: Configure workspace & repo tool
+        id: paths
+        run: |
+          set -euo pipefail
+          if [ "${RUNNER_ENVIRONMENT:-}" = "self-hosted" ]; then
+            CRDROID_DIR="${CRDROID_WORKDIR:-$HOME/crdroid-11-ci}"
+            CCACHE_DIR="${CCACHE_DIR:-$HOME/.ccache-crdroid11}"
+            USE_CCACHE_VAL="1"
+          else
+            CRDROID_DIR="/tmp/crdroid-11"
+            CCACHE_DIR=""
+            USE_CCACHE_VAL="0"
+          fi
+          mkdir -p "$CRDROID_DIR" "$HOME/.local/bin"
+          [ -n "$CCACHE_DIR" ] && mkdir -p "$CCACHE_DIR"
+          if ! command -v repo >/dev/null 2>&1; then
+            curl -fsSL https://storage.googleapis.com/git-repo-downloads/repo -o "$HOME/.local/bin/repo"
+            chmod +x "$HOME/.local/bin/repo"
+          fi
+          echo "crdroid_dir=$CRDROID_DIR" >> "$GITHUB_OUTPUT"
+          echo "ccache_dir=$CCACHE_DIR" >> "$GITHUB_OUTPUT"
+          echo "use_ccache=$USE_CCACHE_VAL" >> "$GITHUB_OUTPUT"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Sync crDroid 7 (Android 11.0) source tree
+        run: |
+          set -euo pipefail
+          CRDROID_DIR="${{ steps.paths.outputs.crdroid_dir }}"
+          cd "$CRDROID_DIR"
+          git config --global user.name "${BUILD_USERNAME}"
+          git config --global user.email "${BUILD_USERNAME}@users.noreply.github.com"
+          git config --global color.ui false
+          if [ ! -d .repo ]; then
+            repo init --depth=1 -u https://github.com/crdroidandroid/android.git -b 11.0 -g default,-darwin,-mips
+          fi
+          # Skip optional 2 GB GitLab clang-latest kernel toolchain (T00F kernel uses GCC 4.9; Soong uses clang-r383902b1)
+          mkdir -p .repo/local_manifests
+          cat <<'EOF' > .repo/local_manifests/t00f_trim.xml
+          <?xml version="1.0" encoding="UTF-8"?>
+          <manifest>
+            <remove-project name="crdroidandroid/android_prebuilts_clang_host_linux-x86_clang-r445002" />
+          </manifest>
+          EOF
+          repo sync -c --no-tags --no-clone-bundle --optimized-fetch --prune --force-sync -j"$(nproc)"
+          # Pull Git LFS blob ONLY for x86 SystemWebView APK (skips arm/arm64/x86_64 to save ~500 MB)
+          WEBVIEW_DIR="$CRDROID_DIR/external/chromium-webview/prebuilt/x86"
+          git -C "$WEBVIEW_DIR" lfs install --local
+          LFS_REMOTE="$(git -C "$WEBVIEW_DIR" remote | head -n 1)"
+          git -C "$WEBVIEW_DIR" lfs pull "$LFS_REMOTE"
+          python3 -c "import zipfile; z = zipfile.ZipFile('$WEBVIEW_DIR/webview.apk'); assert len(z.namelist()) > 10; print('webview.apk LFS OK:', len(z.namelist()), 'entries')"
+          ls -lh "$WEBVIEW_DIR/webview.apk"
+          df -h
+
+      - name: Overlay ASUS Zenfone 5 (T00F/T00J) trees & apply patches
+        run: |
+          set -euo pipefail
+          CRDROID_DIR="${{ steps.paths.outputs.crdroid_dir }}"
+          REPO_DIR="${GITHUB_WORKSPACE}/repo"
+
+          mkdir -p "$CRDROID_DIR/device/asus" "$CRDROID_DIR/kernel/asus" "$CRDROID_DIR/vendor/asus" "$CRDROID_DIR/vendor/intel"
+          rsync -a --delete --exclude='.git' "$REPO_DIR/device/asus/T00F/" "$CRDROID_DIR/device/asus/T00F/"
+          rsync -a --delete --exclude='.git' "$REPO_DIR/kernel/asus/T00F/" "$CRDROID_DIR/kernel/asus/T00F/"
+          rsync -a --delete --exclude='.git' "$REPO_DIR/vendor/asus/T00F/" "$CRDROID_DIR/vendor/asus/T00F/"
+          if [ -d "$REPO_DIR/vendor/intel/houdini" ]; then
+            rsync -a --delete --exclude='.git' "$REPO_DIR/vendor/intel/houdini/" "$CRDROID_DIR/vendor/intel/houdini/"
+          fi
+
+          # Reset previously patched AOSP/crDroid repos cleanly before reapplying patches on persistent runners
+          for rel in art bionic build/make build/soong external/conscrypt external/e2fsprogs \
+                     external/libavc external/libhevc external/skia external/tinyalsa \
+                     frameworks/av frameworks/base frameworks/libs/systemui frameworks/native \
+                     hardware/broadcom/wlan hardware/interfaces hardware/ril \
+                     packages/apps/FMRadio packages/apps/Gallery2 packages/apps/Settings \
+                     packages/apps/Snap packages/modules/NetworkStack \
+                     system/core system/libhidl system/libhwbinder system/timezone vendor/lineage; do
+            if [ -d "$CRDROID_DIR/$rel/.git" ] || [ -f "$CRDROID_DIR/$rel/.git" ]; then
+              git -C "$CRDROID_DIR/$rel" checkout -- . || true
+              git -C "$CRDROID_DIR/$rel" clean -fd || true
+            fi
+          done
+
+          bash "$REPO_DIR/scripts/apply-patches.sh" "$CRDROID_DIR"
+
+          # On ephemeral GitHub-hosted runners, reclaim ~16+ GB before compiling
+          if [ "${RUNNER_ENVIRONMENT:-}" != "self-hosted" ]; then
+            rm -rf "$CRDROID_DIR/.repo"
+            # Add a 4GB swapfile if >=74GB disk is free so Java/Soong RAM spikes cannot OOM
+            AVAIL_GB=$(df -BG "$CRDROID_DIR" | awk 'NR==2 {gsub(/G/,"",$4); print $4}')
+            if [ "${AVAIL_GB:-0}" -ge 74 ]; then
+              sudo fallocate -l 4G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile && sudo swapon /swapfile || true
+            fi
+            free -h
+            df -h
+          fi
+
+      - name: Build crDroid 7 (Android 11) ROM ZIP (mka bacon)
+        id: build
+        run: |
+          set -euo pipefail
+          CRDROID_DIR="${{ steps.paths.outputs.crdroid_dir }}"
+          export USE_CCACHE="${{ steps.paths.outputs.use_ccache }}"
+          if [ "$USE_CCACHE" = "1" ] && [ -n "${{ steps.paths.outputs.ccache_dir }}" ]; then
+            export CCACHE_DIR="${{ steps.paths.outputs.ccache_dir }}"
+            export CCACHE_EXEC="$(command -v ccache || true)"
+            [ -n "$CCACHE_EXEC" ] && ccache -M 35G || true
+          fi
+
+          BUILD_TYPE="${{ inputs.build_type || 'userdebug' }}"
+          JOBS="${{ inputs.jobs || '0' }}"
+          if [ "$JOBS" = "0" ] || [ -z "$JOBS" ]; then
+            JOBS="$(nproc)"
+          fi
+
+          cd "$CRDROID_DIR"
+          unset JAVA_HOME
+          export BUILD_NUMBER="eng.${BUILD_USERNAME}.$(date -u +%Y%m%d.%H%M%S)"
+
+          # Keep nounset disabled across Android envsetup/lunch/mka (envsetup.sh references unset $TOP)
+          set +u
+          source build/envsetup.sh
+          lunch "lineage_T00F-${BUILD_TYPE}"
+
+          if [ "${{ inputs.clean_build }}" = "true" ]; then
+            mka installclean
+          fi
+
+          mka bacon -j"$JOBS"
+          set -u
+
+          df -h || true
+          PRODUCT_OUT_DIR="$CRDROID_DIR/out/target/product/T00F"
+          ROM_ZIP="$(ls -1t "$PRODUCT_OUT_DIR"/crDroidAndroid-11.0-*-T00F-*.zip 2>/dev/null | head -n 1 || true)"
+          if [ -z "$ROM_ZIP" ] || [ ! -f "$ROM_ZIP" ]; then
+            ROM_ZIP="$(ls -1t "$PRODUCT_OUT_DIR"/*.zip 2>/dev/null | grep -vE 'ota|target_files' | head -n 1 || true)"
+          fi
+          if [ -z "$ROM_ZIP" ] || [ ! -f "$ROM_ZIP" ]; then
+            echo "ERROR: crDroid ROM ZIP not found in $PRODUCT_OUT_DIR" >&2
+            ls -la "$PRODUCT_OUT_DIR" >&2 || true
+            exit 1
+          fi
+
+          RELEASE_DIR="${GITHUB_WORKSPACE}/release_artifacts"
+          mkdir -p "$RELEASE_DIR"
+          cp -v "$ROM_ZIP" "$RELEASE_DIR/"
+          [ -f "$PRODUCT_OUT_DIR/boot.img" ] && cp -v "$PRODUCT_OUT_DIR/boot.img" "$RELEASE_DIR/"
+
+          ZIP_NAME="$(basename "$ROM_ZIP")"
+          (cd "$RELEASE_DIR" && sha256sum "$ZIP_NAME" > "${ZIP_NAME}.sha256sum")
+          ZIP_SHA256="$(awk '{print $1}' "$RELEASE_DIR/${ZIP_NAME}.sha256sum")"
+          ZIP_SIZE="$(du -h "$RELEASE_DIR/$ZIP_NAME" | awk '{print $1}')"
+
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            TAG="${GITHUB_REF#refs/tags/}"
+          elif [ -n "${{ inputs.release_tag }}" ]; then
+            TAG="${{ inputs.release_tag }}"
+          else
+            TAG="v7.39-$(date -u +%Y%m%d-%H%M)"
+          fi
+
+          {
+            echo "## crDroid 7.39 (Android 11) for ASUS Zenfone 5 (T00F / T00J)"
+            echo ""
+            echo "- **Supported Models:** ASUS Zenfone 5 \`T00F\` (\`A500CG\`) & \`T00J\` (\`A501CG\`) — unified build with automatic hardware \`PROJ_ID\` model detection"
+            echo "- **Base:** crDroid Android 11.0 (\`crdroidandroid/android\` branch \`11.0\`, v7.39)"
+            echo "- **Build Variant:** \`lineage_T00F-${BUILD_TYPE}\`"
+            echo "- **Build User:** \`${BUILD_USERNAME}\`"
+            echo "- **SELinux:** Enforcing"
+            echo "- **Build Number:** \`${BUILD_NUMBER}\`"
+            echo "- **Commit:** \`${GITHUB_SHA}\`"
+            echo ""
+            echo "### Artifacts"
+            echo "| File | Size | SHA-256 |"
+            echo "| --- | --- | --- |"
+            echo "| \`${ZIP_NAME}\` | ${ZIP_SIZE} | \`${ZIP_SHA256}\` |"
+            echo "| \`boot.img\` | Intel OSIP boot image | Included |"
+            echo ""
+            echo "### Flashing (TWRP)"
+            echo "1. Backup your existing system/data in TWRP."
+            echo "2. Wipe **System, Data, Cache, Dalvik/ART Cache** (clean flash recommended when switching from LineageOS)."
+            echo "3. Flash \`${ZIP_NAME}\` in TWRP and reboot."
+          } > "$RELEASE_DIR/RELEASE_NOTES.md"
+
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "zip_name=$ZIP_NAME" >> "$GITHUB_OUTPUT"
+
+      - name: Publish GitHub Release with ROM ZIP
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.build.outputs.tag }}
+          name: "crDroid 7.39 (Android 11) for ASUS Zenfone 5 (T00F/T00J) - ${{ steps.build.outputs.tag }}"
+          body_path: release_artifacts/RELEASE_NOTES.md
+          draft: false
+          prerelease: false
+          files: |
+            release_artifacts/*.zip
+            release_artifacts/*.zip.sha256sum
+            release_artifacts/boot.img

@@ -1,0 +1,1213 @@
+diff --git a/cmds/bootanimation/BootAnimation.cpp b/cmds/bootanimation/BootAnimation.cpp
+index 83f70166af6..f1d7992d1b6 100644
+--- a/cmds/bootanimation/BootAnimation.cpp
++++ b/cmds/bootanimation/BootAnimation.cpp
+@@ -244,8 +244,9 @@ status_t BootAnimation::initTexture(FileMap* map, int* width, int* height) {
+     switch (bitmap.colorType()) {
+         case kN32_SkColorType:
+             if (!mUseNpotTextures && (tw != w || th != h)) {
++                std::vector<uint8_t> zeros(static_cast<size_t>(tw) * th * 4, 0);
+                 glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, tw, th, 0, GL_RGBA,
+-                        GL_UNSIGNED_BYTE, nullptr);
++                        GL_UNSIGNED_BYTE, zeros.data());
+                 glTexSubImage2D(GL_TEXTURE_2D, 0,
+                         0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, p);
+             } else {
+@@ -256,8 +257,9 @@ status_t BootAnimation::initTexture(FileMap* map, int* width, int* height) {
+ 
+         case kRGB_565_SkColorType:
+             if (!mUseNpotTextures && (tw != w || th != h)) {
++                std::vector<uint8_t> zeros(static_cast<size_t>(tw) * th * 2, 0);
+                 glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, tw, th, 0, GL_RGB,
+-                        GL_UNSIGNED_SHORT_5_6_5, nullptr);
++                        GL_UNSIGNED_SHORT_5_6_5, zeros.data());
+                 glTexSubImage2D(GL_TEXTURE_2D, 0,
+                         0, 0, w, h, GL_RGB, GL_UNSIGNED_SHORT_5_6_5, p);
+             } else {
+@@ -399,7 +401,8 @@ status_t BootAnimation::readyToRun() {
+     resolution = limitSurfaceSize(resolution.width, resolution.height);
+     // create the native surface
+     sp<SurfaceControl> control = session()->createSurface(String8("BootAnimation"),
+-            resolution.getWidth(), resolution.getHeight(), PIXEL_FORMAT_RGB_565);
++            resolution.getWidth(), resolution.getHeight(), PIXEL_FORMAT_RGB_565,
++            ISurfaceComposerClient::eOpaque);
+ 
+     SurfaceComposerClient::Transaction t;
+ 
+@@ -777,8 +780,8 @@ status_t BootAnimation::initFont(Font* font, const char* fallback) {
+ 
+         glTexParameterx(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+         glTexParameterx(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+-        glTexParameterx(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+-        glTexParameterx(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
++        glTexParameterx(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
++        glTexParameterx(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+     } else if (fallback != nullptr) {
+         status = initTexture(&font->texture, mAssets, fallback);
+     } else {
+@@ -1066,7 +1069,8 @@ bool BootAnimation::movie() {
+     } else {
+         gl_extensions.setTo(exts);
+         if ((gl_extensions.find("GL_ARB_texture_non_power_of_two") != -1) ||
+-            (gl_extensions.find("GL_OES_texture_npot") != -1)) {
++            (gl_extensions.find("GL_OES_texture_npot") != -1) ||
++            (gl_extensions.find("GL_APPLE_texture_2D_limited_npot") != -1)) {
+             mUseNpotTextures = true;
+         }
+     }
+@@ -1081,8 +1085,8 @@ bool BootAnimation::movie() {
+     glBindTexture(GL_TEXTURE_2D, 0);
+     glEnable(GL_TEXTURE_2D);
+     glTexEnvx(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
+-    glTexParameterx(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+-    glTexParameterx(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
++    glTexParameterx(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
++    glTexParameterx(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+     glTexParameterx(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+     glTexParameterx(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+ 
+@@ -1162,6 +1166,8 @@ bool BootAnimation::playAnimation(const Animation& animation) {
+                     if (part.count != 1) {
+                         glGenTextures(1, &frame.tid);
+                         glBindTexture(GL_TEXTURE_2D, frame.tid);
++                        glTexParameterx(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
++                        glTexParameterx(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+                         glTexParameterx(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+                         glTexParameterx(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+                     }
+diff --git a/core/java/android/webkit/WebViewLibraryLoader.java b/core/java/android/webkit/WebViewLibraryLoader.java
+index be49fc434c7..988394be9a8 100644
+--- a/core/java/android/webkit/WebViewLibraryLoader.java
++++ b/core/java/android/webkit/WebViewLibraryLoader.java
+@@ -180,10 +180,9 @@ public class WebViewLibraryLoader {
+         System.loadLibrary("webviewchromium_loader");
+         boolean is64Bit = VMRuntime.getRuntime().is64Bit();
+         // On 64-bit address space is really cheap and we can reserve 1GB which is plenty.
+-        // On 32-bit it's fairly scarce and we should keep it to a realistic number that
+-        // permits some future growth but doesn't hog space: we use 130MB which is roughly
+-        // what was calculated on older OS versions in practice.
+-        long addressSpaceToReserve = is64Bit ? 1 * 1024 * 1024 * 1024 : 130 * 1024 * 1024;
++        // On 32-bit, reserve 180MB so modern Chromium WebView native libraries (>145MB)
++        // can create and share a single RELRO mapping across processes (PROT_NONE costs 0 RAM).
++        long addressSpaceToReserve = is64Bit ? 1 * 1024 * 1024 * 1024 : 180 * 1024 * 1024;
+         sAddressSpaceReserved = nativeReserveAddressSpace(addressSpaceToReserve);
+ 
+         if (sAddressSpaceReserved) {
+diff --git a/graphics/java/android/graphics/Bitmap.java b/graphics/java/android/graphics/Bitmap.java
+index f7877590869..f75e4e33ae5 100644
+--- a/graphics/java/android/graphics/Bitmap.java
++++ b/graphics/java/android/graphics/Bitmap.java
+@@ -29,6 +29,7 @@ import android.os.Build;
+ import android.os.Parcel;
+ import android.os.Parcelable;
+ import android.os.StrictMode;
++import android.os.SystemProperties;
+ import android.os.Trace;
+ import android.util.DisplayMetrics;
+ import android.util.Half;
+@@ -1265,7 +1266,9 @@ public final class Bitmap implements Parcelable {
+      * from the recorded drawing commands in the Picture source.
+      */
+     public static @NonNull Bitmap createBitmap(@NonNull Picture source) {
+-        return createBitmap(source, source.getWidth(), source.getHeight(), Config.HARDWARE);
++        final Config defaultConfig = SystemProperties.getBoolean(
++                "ro.hwui.disable_hardware_bitmaps", false) ? Config.ARGB_8888 : Config.HARDWARE;
++        return createBitmap(source, source.getWidth(), source.getHeight(), defaultConfig);
+     }
+ 
+     /**
+@@ -1293,11 +1296,16 @@ public final class Bitmap implements Parcelable {
+         if (config == null) {
+             throw new IllegalArgumentException("Config must not be null");
+         }
++        if (config == Config.HARDWARE && SystemProperties.getBoolean(
++                "ro.hwui.disable_hardware_bitmaps", false)) {
++            config = Config.ARGB_8888;
++        }
+         source.endRecording();
+         if (source.requiresHardwareAcceleration() && config != Config.HARDWARE) {
+             StrictMode.noteSlowCall("GPU readback");
+         }
+-        if (config == Config.HARDWARE || source.requiresHardwareAcceleration()) {
++        if ((config == Config.HARDWARE || source.requiresHardwareAcceleration())
++                && !SystemProperties.getBoolean("ro.hwui.disable_hardware_bitmaps", false)) {
+             final RenderNode node = RenderNode.create("BitmapTemporary", null);
+             node.setLeftTopRightBottom(0, 0, width, height);
+             node.setClipToBounds(false);
+diff --git a/libs/hwui/HardwareBitmapUploader.cpp b/libs/hwui/HardwareBitmapUploader.cpp
+index a3d552faeb0..0975c821de9 100644
+--- a/libs/hwui/HardwareBitmapUploader.cpp
++++ b/libs/hwui/HardwareBitmapUploader.cpp
+@@ -29,6 +29,8 @@
+ #include <GrContext.h>
+ #include <SkCanvas.h>
+ #include <SkImage.h>
++#include <cutils/properties.h>
++#include <cstring>
+ #include <utils/GLUtils.h>
+ #include <utils/Trace.h>
+ #include <utils/TraceUtils.h>
+@@ -307,6 +309,8 @@ bool HardwareBitmapUploader::hasFP16Support() {
+ }
+ 
+ static FormatInfo determineFormat(const SkBitmap& skBitmap, bool usingGL) {
++    static const bool sDisableHwBitmaps =
++            property_get_bool("ro.hwui.disable_hardware_bitmaps", false);
+     FormatInfo formatInfo;
+     switch (skBitmap.info().colorType()) {
+         case kRGBA_8888_SkColorType:
+@@ -340,7 +344,7 @@ static FormatInfo determineFormat(const SkBitmap& skBitmap, bool usingGL) {
+             formatInfo.vkFormat = VK_FORMAT_R5G6B5_UNORM_PACK16;
+             break;
+         case kGray_8_SkColorType:
+-            formatInfo.isSupported = usingGL;
++            formatInfo.isSupported = usingGL && !sDisableHwBitmaps;
+             formatInfo.pixelFormat = PIXEL_FORMAT_RGBA_8888;
+             formatInfo.format = GL_LUMINANCE;
+             formatInfo.type = GL_UNSIGNED_BYTE;
+@@ -394,6 +398,45 @@ sk_sp<Bitmap> HardwareBitmapUploader::allocateHardwareBitmap(const SkBitmap& sou
+     }
+ 
+     SkBitmap bitmap = makeHwCompatible(format, sourceBitmap);
++    static const bool sUseSwUpload =
++            property_get_bool("ro.hwui.disable_hardware_bitmaps", false);
++
++    if (sUseSwUpload &&
++        (format.pixelFormat == PIXEL_FORMAT_RGBA_8888 ||
++         format.pixelFormat == PIXEL_FORMAT_RGB_565)) {
++        sp<GraphicBuffer> swBuffer = new GraphicBuffer(
++                static_cast<uint32_t>(bitmap.width()), static_cast<uint32_t>(bitmap.height()),
++                format.pixelFormat,
++                GraphicBuffer::USAGE_HW_TEXTURE | GraphicBuffer::USAGE_SW_WRITE_OFTEN |
++                        GraphicBuffer::USAGE_SW_READ_OFTEN,
++                std::string("Bitmap::allocateHardwareBitmap pid [") + std::to_string(getpid()) +
++                        "]");
++
++        if (swBuffer->initCheck() == OK) {
++            void* dst = nullptr;
++            if (swBuffer->lock(GraphicBuffer::USAGE_SW_WRITE_OFTEN, &dst) == OK && dst != nullptr) {
++                const size_t bpp = static_cast<size_t>(bitmap.info().bytesPerPixel());
++                const size_t copyBytes = static_cast<size_t>(bitmap.width()) * bpp;
++                const size_t srcRowBytes = bitmap.rowBytes();
++                const size_t dstRowBytes = static_cast<size_t>(swBuffer->getStride()) * bpp;
++                const uint8_t* srcPtr = static_cast<const uint8_t*>(bitmap.getPixels());
++                uint8_t* dstPtr = static_cast<uint8_t*>(dst);
++
++                if (srcPtr != nullptr && dstRowBytes >= copyBytes && srcRowBytes >= copyBytes) {
++                    for (int y = 0; y < bitmap.height(); ++y) {
++                        memcpy(dstPtr + static_cast<size_t>(y) * dstRowBytes,
++                               srcPtr + static_cast<size_t>(y) * srcRowBytes, copyBytes);
++                    }
++                    swBuffer->unlock();
++                    return Bitmap::createFrom(swBuffer->toAHardwareBuffer(), bitmap.colorType(),
++                                              bitmap.refColorSpace(), bitmap.alphaType(),
++                                              Bitmap::computePalette(bitmap));
++                }
++                swBuffer->unlock();
++            }
++        }
++    }
++
+     sp<GraphicBuffer> buffer = new GraphicBuffer(
+             static_cast<uint32_t>(bitmap.width()), static_cast<uint32_t>(bitmap.height()),
+             format.pixelFormat,
+diff --git a/libs/hwui/jni/BitmapFactory.cpp b/libs/hwui/jni/BitmapFactory.cpp
+index d4e27d81250..178bd80a8b2 100644
+--- a/libs/hwui/jni/BitmapFactory.cpp
++++ b/libs/hwui/jni/BitmapFactory.cpp
+@@ -20,6 +20,7 @@
+ #include <androidfw/Asset.h>
+ #include <androidfw/ResourceTypes.h>
+ #include <cutils/compiler.h>
++#include <cutils/properties.h>
+ #include <fcntl.h>
+ #include <memory>
+ #include <stdio.h>
+@@ -206,7 +207,9 @@ static jobject doDecode(JNIEnv* env, std::unique_ptr<SkStreamRewindable> stream,
+ 
+         jobject jconfig = env->GetObjectField(options, gOptions_configFieldID);
+         prefColorType = GraphicsJNI::getNativeBitmapColorType(env, jconfig);
+-        isHardware = GraphicsJNI::isHardwareConfig(env, jconfig);
++        static const bool sDisableHwBitmaps =
++                property_get_bool("ro.hwui.disable_hardware_bitmaps", false);
++        isHardware = !sDisableHwBitmaps && GraphicsJNI::isHardwareConfig(env, jconfig);
+         isMutable = env->GetBooleanField(options, gOptions_mutableFieldID);
+         requireUnpremultiplied = !env->GetBooleanField(options, gOptions_premultipliedFieldID);
+         javaBitmap = env->GetObjectField(options, gOptions_bitmapFieldID);
+diff --git a/libs/hwui/jni/ImageDecoder.cpp b/libs/hwui/jni/ImageDecoder.cpp
+index 41d939bd637..248cccee2c9 100644
+--- a/libs/hwui/jni/ImageDecoder.cpp
++++ b/libs/hwui/jni/ImageDecoder.cpp
+@@ -33,6 +33,7 @@
+ #include <SkStream.h>
+ 
+ #include <androidfw/Asset.h>
++#include <cutils/properties.h>
+ #include <fcntl.h>
+ #include <sys/stat.h>
+ 
+@@ -274,7 +275,9 @@ static jobject ImageDecoder_nDecodeBitmap(JNIEnv* env, jobject /*clazz*/, jlong
+         colorType = decoder->mCodec->computeOutputColorType(colorType);
+     }
+ 
+-    const bool isHardware = !requireMutable
++    static const bool sDisableHwBitmaps =
++            property_get_bool("ro.hwui.disable_hardware_bitmaps", false);
++    const bool isHardware = !sDisableHwBitmaps && !requireMutable
+         && (allocator == kDefault_Allocator ||
+             allocator == kHardware_Allocator)
+         && colorType != kGray_8_SkColorType;
+diff --git a/packages/SystemUI/shared/src/com/android/systemui/shared/recents/model/ThumbnailData.java b/packages/SystemUI/shared/src/com/android/systemui/shared/recents/model/ThumbnailData.java
+index 1e505801c2c..993558dfce9 100644
+--- a/packages/SystemUI/shared/src/com/android/systemui/shared/recents/model/ThumbnailData.java
++++ b/packages/SystemUI/shared/src/com/android/systemui/shared/recents/model/ThumbnailData.java
+@@ -29,6 +29,7 @@ import android.graphics.GraphicBuffer;
+ import android.graphics.Point;
+ import android.graphics.Rect;
+ import android.hardware.HardwareBuffer;
++import android.os.SystemProperties;
+ import android.util.Log;
+ 
+ /**
+@@ -72,7 +73,16 @@ public class ThumbnailData {
+             thumbnail = Bitmap.createBitmap(taskSize.x, taskSize.y, ARGB_8888);
+             thumbnail.eraseColor(Color.BLACK);
+         } else {
+-            thumbnail = Bitmap.wrapHardwareBuffer(buffer, snapshot.getColorSpace());
++            Bitmap bitmap = Bitmap.wrapHardwareBuffer(buffer, snapshot.getColorSpace());
++            if (bitmap != null
++                    && SystemProperties.getBoolean("ro.hwui.disable_hardware_bitmaps", false)) {
++                Bitmap swBitmap = bitmap.copy(ARGB_8888, false);
++                if (swBitmap != null) {
++                    bitmap.recycle();
++                    bitmap = swBitmap;
++                }
++            }
++            thumbnail = bitmap;
+         }
+         insets = new Rect(snapshot.getContentInsets());
+         orientation = snapshot.getOrientation();
+diff --git a/packages/SystemUI/src/com/android/systemui/statusbar/phone/StatusBar.java b/packages/SystemUI/src/com/android/systemui/statusbar/phone/StatusBar.java
+index ebbefbe4524..294c2b18ac9 100644
+--- a/packages/SystemUI/src/com/android/systemui/statusbar/phone/StatusBar.java
++++ b/packages/SystemUI/src/com/android/systemui/statusbar/phone/StatusBar.java
+@@ -2176,6 +2176,9 @@ public class StatusBar extends SystemUI implements DemoMode,
+         }
+     }
+ 
++    private static final long TRIM_MEMORY_DELAY_MS = 10_000L;
++    private final Runnable mTrimMemoryRunnable = this::trimMemoryIfStillHidden;
++
+     void makeExpandedVisible(boolean force) {
+         if (SPEW) Log.d(TAG, "Make expanded visible: expanded visible=" + mExpandedVisible);
+         if (!force && (mExpandedVisible || !mCommandQueue.panelsEnabled())) {
+@@ -2183,6 +2186,7 @@ public class StatusBar extends SystemUI implements DemoMode,
+         }
+ 
+         mExpandedVisible = true;
++        mHandler.removeCallbacks(mTrimMemoryRunnable);
+ 
+         // Expand the window to encompass the full screen in anticipation of the drag.
+         // This is only possible to do atomically because the status bar is at the top of the screen!
+@@ -2327,9 +2331,16 @@ public class StatusBar extends SystemUI implements DemoMode,
+                 mDisplayId,
+                 mNotificationPanelViewController.hideStatusBarIconsWhenExpanded() /* animate */);
+ 
++        // Defer trimming graphics memory until the shade stays closed for 10s so
++        // collapsing doesn't stall the main thread or force immediate texture rebuilds.
++        mHandler.removeCallbacks(mTrimMemoryRunnable);
++        mHandler.postDelayed(mTrimMemoryRunnable, TRIM_MEMORY_DELAY_MS);
++    }
++
++    private void trimMemoryIfStillHidden() {
+         // Trimming will happen later if Keyguard is showing - doing it here might cause a jank in
+         // the bouncer appear animation.
+-        if (!mStatusBarKeyguardViewManager.isShowing()) {
++        if (!mExpandedVisible && !mStatusBarKeyguardViewManager.isShowing()) {
+             WindowManagerGlobal.getInstance().trimMemory(ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN);
+         }
+     }
+diff --git a/packages/SystemUI/src/com/android/systemui/statusbar/policy/Clock.java b/packages/SystemUI/src/com/android/systemui/statusbar/policy/Clock.java
+index 7166423..4d7a822 100644
+--- a/packages/SystemUI/src/com/android/systemui/statusbar/policy/Clock.java
++++ b/packages/SystemUI/src/com/android/systemui/statusbar/policy/Clock.java
+@@ -29,8 +29,10 @@ import android.os.Parcelable;
+ import android.os.SystemClock;
+ import android.os.UserHandle;
+ import android.provider.Settings;
++import android.text.Layout;
+ import android.text.Spannable;
+ import android.text.SpannableStringBuilder;
++import android.text.TextUtils;
+ import android.text.format.DateFormat;
+ import android.text.style.CharacterStyle;
+ import android.text.style.RelativeSizeSpan;
+@@ -116,6 +118,8 @@ public class Clock extends TextView implements DemoMode, Tunable, CommandQueue.C
+     private int mAmPmStyle = AM_PM_STYLE_GONE;
+     private final boolean mShowDark;
+     private boolean mShowSeconds;
++    // Set while setText() runs for a new time of the same width, see updateClock()
++    private boolean mSkipRelayout;
+     private Handler mSecondsHandler;
+     private int mClockDateDisplay = CLOCK_DATE_DISPLAY_GONE;
+     private int mClockDateStyle = CLOCK_DATE_STYLE_REGULAR;
+@@ -385,10 +389,30 @@ public class Clock extends TextView implements DemoMode, Tunable, CommandQueue.C
+     final void updateClock() {
+         if (mDemoMode || mCalendar == null) return;
+         mCalendar.setTimeInMillis(System.currentTimeMillis());
+-        setText(getSmallTime());
++        CharSequence smallTime = getSmallTime();
++        if (!TextUtils.equals(smallTime, getText())) {
++            // Skip full-window relayout when the updated time has identical width.
++            mSkipRelayout = isLaidOut() && !isLayoutRequested()
++                    && Layout.getDesiredWidth(smallTime, getPaint())
++                            == Layout.getDesiredWidth(getText(), getPaint());
++            try {
++                setText(smallTime);
++            } finally {
++                mSkipRelayout = false;
++            }
++        }
+         setContentDescription(mContentDescriptionFormat.format(mCalendar.getTime()));
+     }
+ 
++    @Override
++    public void requestLayout() {
++        if (mSkipRelayout) {
++            invalidate();
++            return;
++        }
++        super.requestLayout();
++    }
++
+     @Override
+     public void onTuningChanged(String key, String newValue) {
+         switch (key) {
+diff --git a/packages/SystemUI/src/com/android/systemui/util/Utils.java b/packages/SystemUI/src/com/android/systemui/util/Utils.java
+index 9e3fcc401ff..29a987bbe24 100644
+--- a/packages/SystemUI/src/com/android/systemui/util/Utils.java
++++ b/packages/SystemUI/src/com/android/systemui/util/Utils.java
+@@ -138,7 +138,7 @@ public class Utils {
+      */
+     public static boolean useMediaResumption(Context context) {
+         int flag = Settings.Secure.getInt(context.getContentResolver(),
+-                Settings.Secure.MEDIA_CONTROLS_RESUME, 1);
++                Settings.Secure.MEDIA_CONTROLS_RESUME, 0);
+         return useQsMediaPlayer(context) && flag > 0;
+     }
+ }
+diff --git a/services/core/java/com/android/server/NetworkTimeUpdateService.java b/services/core/java/com/android/server/NetworkTimeUpdateService.java
+index c34dd984f86..e139925725e 100644
+--- a/services/core/java/com/android/server/NetworkTimeUpdateService.java
++++ b/services/core/java/com/android/server/NetworkTimeUpdateService.java
+@@ -26,10 +26,16 @@ import android.content.Context;
+ import android.content.Intent;
+ import android.content.IntentFilter;
+ import android.database.ContentObserver;
++import android.location.Address;
++import android.location.Geocoder;
++import android.location.Location;
++import android.location.LocationListener;
++import android.location.LocationManager;
+ import android.net.ConnectivityManager;
+ import android.net.ConnectivityManager.NetworkCallback;
+ import android.net.Network;
+ import android.os.Binder;
++import android.os.Bundle;
+ import android.os.Handler;
+ import android.os.HandlerThread;
+ import android.os.Looper;
+@@ -43,9 +49,23 @@ import android.util.NtpTrustedTime;
+ import android.util.TimeUtils;
+ 
+ import com.android.internal.util.DumpUtils;
++import com.android.server.timezonedetector.TimeZoneDetectorService;
+ 
++import libcore.timezone.CountryTimeZones;
++import libcore.timezone.TimeZoneFinder;
++
++import org.json.JSONObject;
++
++import java.io.BufferedReader;
+ import java.io.FileDescriptor;
++import java.io.InputStreamReader;
+ import java.io.PrintWriter;
++import java.net.HttpURLConnection;
++import java.net.URL;
++import java.nio.charset.StandardCharsets;
++import java.util.List;
++import java.util.Locale;
++import java.util.TimeZone;
+ 
+ /**
+  * Monitors the network time. If looking up the network time fails for some reason, it tries a few
+@@ -63,6 +83,22 @@ public class NetworkTimeUpdateService extends Binder {
+     private static final int EVENT_AUTO_TIME_ENABLED = 1;
+     private static final int EVENT_POLL_NETWORK_TIME = 2;
+     private static final int EVENT_NETWORK_CHANGED = 3;
++    private static final int EVENT_AUTO_TIME_ZONE_ENABLED = 4;
++    private static final int EVENT_LOCATION_CHANGED = 5;
++    private static final int EVENT_RETRY_TIME_ZONE = 6;
++
++    private static final long TIME_ZONE_POLL_INTERVAL_MS = 6L * 60L * 60L * 1000L;
++    private static final long TIME_ZONE_RETRY_DELAY_MS = 15_000L;
++    private static final int TIME_ZONE_RETRY_MAX = 3;
++    private static final int TIME_ZONE_HTTP_TIMEOUT_MS = 5_000;
++    private static final int TIME_ZONE_MAX_RESPONSE_BYTES = 16 * 1024;
++    private static final long LOCATION_MIN_TIME_MS = 10L * 60L * 1000L;
++    private static final float LOCATION_MIN_DISTANCE_METERS = 10_000f;
++
++    private static final String PRIMARY_IP_TZ_URL = "https://ipwho.is/?fields=timezone";
++    private static final String BACKUP_IP_TZ_URL = "https://get.geojs.io/v1/ip/geo.json";
++    private static final String COORDINATE_TZ_URL_FORMAT =
++            "https://timeapi.io/api/TimeZone/coordinate?latitude=%.4f&longitude=%.4f";
+ 
+     private static final String ACTION_POLL =
+             "com.android.server.NetworkTimeUpdateService.action.POLL";
+@@ -82,7 +118,15 @@ public class NetworkTimeUpdateService extends Binder {
+     // NTP lookup is done on this thread and handler
+     private Handler mHandler;
+     private AutoTimeSettingObserver mAutoTimeSettingObserver;
++    private AutoTimeZoneSettingObserver mAutoTimeZoneSettingObserver;
+     private NetworkTimeUpdateCallback mNetworkTimeUpdateCallback;
++    private PassiveLocationListener mPassiveLocationListener;
++
++    private volatile String mLastNetworkTimeZoneId;
++    private volatile String mLastNetworkTimeZoneSource;
++    private volatile long mLastNetworkTimeZoneFetchElapsedMs = -1L;
++    private int mTimeZoneRetryCounter;
++    private Location mLastLocation;
+ 
+     // Normal polling frequency
+     private final long mPollingIntervalMs;
+@@ -129,6 +173,30 @@ public class NetworkTimeUpdateService extends Binder {
+         mAutoTimeSettingObserver = new AutoTimeSettingObserver(mContext, mHandler,
+                 EVENT_AUTO_TIME_ENABLED);
+         mAutoTimeSettingObserver.observe();
++
++        mAutoTimeZoneSettingObserver = new AutoTimeZoneSettingObserver(mContext, mHandler,
++                EVENT_AUTO_TIME_ZONE_ENABLED);
++        mAutoTimeZoneSettingObserver.observe();
++
++        registerPassiveLocationListener();
++    }
++
++    private void registerPassiveLocationListener() {
++        try {
++            LocationManager lm = mContext.getSystemService(LocationManager.class);
++            if (lm == null || !lm.isProviderEnabled(LocationManager.PASSIVE_PROVIDER)) {
++                return;
++            }
++            mPassiveLocationListener = new PassiveLocationListener();
++            lm.requestLocationUpdates(
++                    LocationManager.PASSIVE_PROVIDER,
++                    LOCATION_MIN_TIME_MS,
++                    LOCATION_MIN_DISTANCE_METERS,
++                    mPassiveLocationListener,
++                    mHandler.getLooper());
++        } catch (Exception e) {
++            Log.w(TAG, "Unable to register passive location listener for auto time zone", e);
++        }
+     }
+ 
+     private void registerForAlarms() {
+@@ -182,6 +250,268 @@ public class NetworkTimeUpdateService extends Binder {
+                 resetAlarm(mPollingIntervalMs);
+             }
+         }
++
++        if (event == EVENT_NETWORK_CHANGED || event == EVENT_POLL_NETWORK_TIME) {
++            onPollNetworkTimeZoneUnderWakeLock(event);
++        }
++    }
++
++    private boolean isAutomaticTimeZoneEnabled() {
++        ContentResolver resolver = mContext.getContentResolver();
++        return Settings.Global.getInt(resolver, Settings.Global.AUTO_TIME_ZONE, 1) != 0;
++    }
++
++    private void onPollNetworkTimeZone(int event) {
++        if (mDefaultNetwork == null || !isAutomaticTimeZoneEnabled()) return;
++        mWakeLock.acquire(20_000L);
++        try {
++            onPollNetworkTimeZoneUnderWakeLock(event);
++        } finally {
++            if (mWakeLock.isHeld()) {
++                mWakeLock.release();
++            }
++        }
++    }
++
++    private void onPollNetworkTimeZoneUnderWakeLock(int event) {
++        if (!isAutomaticTimeZoneEnabled()) return;
++        Network network = mDefaultNetwork;
++        if (network == null) return;
++
++        long now = SystemClock.elapsedRealtime();
++        boolean stale = mLastNetworkTimeZoneId == null
++                || mLastNetworkTimeZoneFetchElapsedMs < 0
++                || (now - mLastNetworkTimeZoneFetchElapsedMs) >= TIME_ZONE_POLL_INTERVAL_MS;
++
++        if (event == EVENT_AUTO_TIME_ZONE_ENABLED && !stale && mLastNetworkTimeZoneId != null) {
++            suggestResolvedTimeZone(
++                    mLastNetworkTimeZoneId,
++                    "cached(" + mLastNetworkTimeZoneSource + "), event=" + event);
++            return;
++        }
++
++        boolean force = (event == EVENT_NETWORK_CHANGED
++                || event == EVENT_AUTO_TIME_ZONE_ENABLED
++                || event == EVENT_RETRY_TIME_ZONE);
++        if (!stale && !force) {
++            return;
++        }
++
++        String zoneId = null;
++        String source = null;
++
++        if (mLastLocation != null) {
++            zoneId = resolveTimeZoneFromCoordinates(network, mLastLocation);
++            if (zoneId != null) {
++                source = "location-coord-https";
++            }
++        }
++
++        if (zoneId == null) {
++            String[] ipResult = resolveTimeZoneFromIp(network);
++            if (ipResult != null) {
++                zoneId = ipResult[0];
++                source = ipResult[1];
++            }
++        }
++
++        if (zoneId != null) {
++            mLastNetworkTimeZoneId = zoneId;
++            mLastNetworkTimeZoneSource = source;
++            mLastNetworkTimeZoneFetchElapsedMs = SystemClock.elapsedRealtime();
++            mTimeZoneRetryCounter = 0;
++            mHandler.removeMessages(EVENT_RETRY_TIME_ZONE);
++            suggestResolvedTimeZone(zoneId, source + ", event=" + event);
++        } else if (mLastNetworkTimeZoneId == null && mTimeZoneRetryCounter < TIME_ZONE_RETRY_MAX) {
++            mTimeZoneRetryCounter++;
++            mHandler.removeMessages(EVENT_RETRY_TIME_ZONE);
++            mHandler.sendEmptyMessageDelayed(EVENT_RETRY_TIME_ZONE, TIME_ZONE_RETRY_DELAY_MS);
++        }
++    }
++
++    private void onLocationChangedForTimeZone(Location location) {
++        if (location == null) return;
++        mLastLocation = location;
++        if (!isAutomaticTimeZoneEnabled()) return;
++
++        mWakeLock.acquire(15_000L);
++        try {
++            String zoneId = null;
++            String source = null;
++
++            Network network = mDefaultNetwork;
++            if (network != null) {
++                zoneId = resolveTimeZoneFromCoordinates(network, location);
++                if (zoneId != null) {
++                    source = "location-coord-https";
++                }
++            }
++
++            if (zoneId == null) {
++                zoneId = resolveTimeZoneFromGeocoder(location);
++                if (zoneId != null) {
++                    source = "location-geocoder";
++                }
++            }
++
++            if (zoneId != null) {
++                mLastNetworkTimeZoneId = zoneId;
++                mLastNetworkTimeZoneSource = source;
++                mLastNetworkTimeZoneFetchElapsedMs = SystemClock.elapsedRealtime();
++                mTimeZoneRetryCounter = 0;
++                mHandler.removeMessages(EVENT_RETRY_TIME_ZONE);
++                suggestResolvedTimeZone(zoneId, source);
++            }
++        } finally {
++            if (mWakeLock.isHeld()) {
++                mWakeLock.release();
++            }
++        }
++    }
++
++    private void suggestResolvedTimeZone(String zoneId, String debugInfo) {
++        TimeZoneDetectorService tzService = LocalServices.getService(TimeZoneDetectorService.class);
++        if (tzService == null) {
++            Log.w(TAG, "TimeZoneDetectorService local service unavailable");
++            return;
++        }
++        Log.i(TAG, "Suggesting automatic time zone: " + zoneId + " (" + debugInfo + ")");
++        tzService.suggestNetworkTimeZone(zoneId, debugInfo);
++    }
++
++    private String[] resolveTimeZoneFromIp(Network network) {
++        try {
++            JSONObject primary = fetchHttpsJson(network, PRIMARY_IP_TZ_URL);
++            if (primary != null) {
++                JSONObject tzObj = primary.optJSONObject("timezone");
++                String zoneId = tzObj != null ? tzObj.optString("id", null) : null;
++                if (isValidTimeZoneId(zoneId)) {
++                    return new String[] { zoneId, "ip-ipwho.is" };
++                }
++            }
++        } catch (Exception e) {
++            Log.w(TAG, "Primary IP time zone lookup failed: " + e.getMessage());
++        }
++
++        try {
++            JSONObject backup = fetchHttpsJson(network, BACKUP_IP_TZ_URL);
++            if (backup != null) {
++                String zoneId = backup.optString("timezone", null);
++                if (isValidTimeZoneId(zoneId)) {
++                    return new String[] { zoneId, "ip-geojs.io" };
++                }
++                String cc = backup.optString("country_code", null);
++                String ccZone = resolveSingleZoneForCountry(cc);
++                if (ccZone != null) {
++                    return new String[] { ccZone, "ip-geojs.io-cc:" + cc };
++                }
++            }
++        } catch (Exception e) {
++            Log.w(TAG, "Backup IP time zone lookup failed: " + e.getMessage());
++        }
++
++        return null;
++    }
++
++    private String resolveTimeZoneFromCoordinates(Network network, Location location) {
++        try {
++            String url = String.format(
++                    Locale.US,
++                    COORDINATE_TZ_URL_FORMAT,
++                    location.getLatitude(),
++                    location.getLongitude());
++            JSONObject resp = fetchHttpsJson(network, url);
++            if (resp != null) {
++                String zoneId = resp.optString("timeZone", null);
++                if (isValidTimeZoneId(zoneId)) {
++                    return zoneId;
++                }
++            }
++        } catch (Exception e) {
++            Log.w(TAG, "Coordinate time zone lookup failed: " + e.getMessage());
++        }
++        return null;
++    }
++
++    private String resolveTimeZoneFromGeocoder(Location location) {
++        try {
++            if (!Geocoder.isPresent()) return null;
++            Geocoder geocoder = new Geocoder(mContext, Locale.US);
++            List<Address> addresses = geocoder.getFromLocation(
++                    location.getLatitude(), location.getLongitude(), 1);
++            if (addresses != null && !addresses.isEmpty()) {
++                return resolveSingleZoneForCountry(addresses.get(0).getCountryCode());
++            }
++        } catch (Exception e) {
++            Log.w(TAG, "Geocoder time zone lookup failed: " + e.getMessage());
++        }
++        return null;
++    }
++
++    private static String resolveSingleZoneForCountry(String isoCountryCode) {
++        if (isoCountryCode == null || isoCountryCode.isEmpty()) return null;
++        try {
++            CountryTimeZones ctz = TimeZoneFinder.getInstance()
++                    .lookupCountryTimeZones(isoCountryCode);
++            if (ctz == null) return null;
++            String defaultId = ctz.getDefaultTimeZoneId();
++            if (!isValidTimeZoneId(defaultId)) return null;
++            List<CountryTimeZones.TimeZoneMapping> mappings =
++                    ctz.getEffectiveTimeZoneMappingsAt(System.currentTimeMillis());
++            if (mappings != null && mappings.size() == 1) {
++                return defaultId;
++            }
++        } catch (Exception e) {
++            Log.w(TAG, "Country time zone lookup failed for " + isoCountryCode, e);
++        }
++        return null;
++    }
++
++    private static boolean isValidTimeZoneId(String zoneId) {
++        if (zoneId == null || zoneId.isEmpty() || !zoneId.contains("/")) {
++            return false;
++        }
++        TimeZone tz = TimeZone.getTimeZone(zoneId);
++        return tz != null && zoneId.equals(tz.getID());
++    }
++
++    private static JSONObject fetchHttpsJson(Network network, String urlString) throws Exception {
++        HttpURLConnection conn = null;
++        try {
++            URL url = new URL(urlString);
++            conn = (HttpURLConnection) network.openConnection(url);
++            conn.setConnectTimeout(TIME_ZONE_HTTP_TIMEOUT_MS);
++            conn.setReadTimeout(TIME_ZONE_HTTP_TIMEOUT_MS);
++            conn.setInstanceFollowRedirects(true);
++            conn.setUseCaches(false);
++            conn.setRequestMethod("GET");
++            conn.setRequestProperty("Accept", "application/json");
++            conn.setRequestProperty("User-Agent", "Android-TimeZoneDetector/1.0");
++
++            int code = conn.getResponseCode();
++            if (code != HttpURLConnection.HTTP_OK) {
++                return null;
++            }
++
++            StringBuilder sb = new StringBuilder();
++            try (BufferedReader reader = new BufferedReader(
++                    new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
++                char[] buf = new char[1024];
++                int n;
++                while ((n = reader.read(buf)) != -1) {
++                    if (sb.length() + n > TIME_ZONE_MAX_RESPONSE_BYTES) {
++                        sb.append(buf, 0, TIME_ZONE_MAX_RESPONSE_BYTES - sb.length());
++                        break;
++                    }
++                    sb.append(buf, 0, n);
++                }
++            }
++            return new JSONObject(sb.toString());
++        } finally {
++            if (conn != null) {
++                conn.disconnect();
++            }
++        }
+     }
+ 
+     /**
+@@ -211,22 +541,52 @@ public class NetworkTimeUpdateService extends Binder {
+                 case EVENT_NETWORK_CHANGED:
+                     onPollNetworkTime(msg.what);
+                     break;
++                case EVENT_AUTO_TIME_ZONE_ENABLED:
++                case EVENT_RETRY_TIME_ZONE:
++                    onPollNetworkTimeZone(msg.what);
++                    break;
++                case EVENT_LOCATION_CHANGED:
++                    onLocationChangedForTimeZone((Location) msg.obj);
++                    break;
+             }
+         }
+     }
+ 
++    private class PassiveLocationListener implements LocationListener {
++        @Override
++        public void onLocationChanged(Location location) {
++            if (location != null) {
++                mHandler.obtainMessage(EVENT_LOCATION_CHANGED, location).sendToTarget();
++            }
++        }
++
++        @Override
++        public void onStatusChanged(String provider, int status, Bundle extras) {}
++
++        @Override
++        public void onProviderEnabled(String provider) {}
++
++        @Override
++        public void onProviderDisabled(String provider) {}
++    }
++
+     private class NetworkTimeUpdateCallback extends NetworkCallback {
+         @Override
+         public void onAvailable(Network network) {
+             Log.d(TAG, String.format("New default network %s; checking time.", network));
+             mDefaultNetwork = network;
++            mTimeZoneRetryCounter = 0;
++            mHandler.removeMessages(EVENT_RETRY_TIME_ZONE);
+             // Running on mHandler so invoke directly.
+             onPollNetworkTime(EVENT_NETWORK_CHANGED);
+         }
+ 
+         @Override
+         public void onLost(Network network) {
+-            if (network.equals(mDefaultNetwork)) mDefaultNetwork = null;
++            if (network.equals(mDefaultNetwork)) {
++                mDefaultNetwork = null;
++                mHandler.removeMessages(EVENT_RETRY_TIME_ZONE);
++            }
+         }
+     }
+ 
+@@ -269,6 +629,34 @@ public class NetworkTimeUpdateService extends Binder {
+         }
+     }
+ 
++    private static class AutoTimeZoneSettingObserver extends ContentObserver {
++
++        private final Context mContext;
++        private final int mMsg;
++        private final Handler mHandler;
++
++        AutoTimeZoneSettingObserver(Context context, Handler handler, int msg) {
++            super(handler);
++            mContext = context;
++            mHandler = handler;
++            mMsg = msg;
++        }
++
++        void observe() {
++            ContentResolver resolver = mContext.getContentResolver();
++            resolver.registerContentObserver(
++                    Settings.Global.getUriFor(Settings.Global.AUTO_TIME_ZONE), false, this);
++        }
++
++        @Override
++        public void onChange(boolean selfChange) {
++            ContentResolver resolver = mContext.getContentResolver();
++            if (Settings.Global.getInt(resolver, Settings.Global.AUTO_TIME_ZONE, 1) != 0) {
++                mHandler.obtainMessage(mMsg).sendToTarget();
++            }
++        }
++    }
++
+     @Override
+     protected void dump(FileDescriptor fd, PrintWriter pw, String[] args) {
+         if (!DumpUtils.checkDumpPermission(mContext, TAG, pw)) return;
+@@ -283,6 +671,9 @@ public class NetworkTimeUpdateService extends Binder {
+         if (ntpResult != null) {
+             pw.println("NTP result age: " + ntpResult.getAgeMillis());
+         }
++        pw.println("Last network/location time zone: " + mLastNetworkTimeZoneId
++                + " (source=" + mLastNetworkTimeZoneSource
++                + ", elapsedMs=" + mLastNetworkTimeZoneFetchElapsedMs + ")");
+         pw.println();
+     }
+ }
+diff --git a/services/core/java/com/android/server/WiredAccessoryManager.java b/services/core/java/com/android/server/WiredAccessoryManager.java
+index e4600330f2e..1fbb8915b53 100644
+--- a/services/core/java/com/android/server/WiredAccessoryManager.java
++++ b/services/core/java/com/android/server/WiredAccessoryManager.java
+@@ -761,9 +761,11 @@ final class WiredAccessoryManager implements WiredAccessoryCallbacks {
+             int []maskAndState = {0,0};
+             // extcon event state changes from kernel4.9
+             // new state will be like STATE=MICROPHONE=1\nHEADPHONE=0
+-            updateBit(maskAndState, BIT_HEADSET_NO_MIC, status, "HEADPHONE") ;
+-            updateBit(maskAndState, BIT_HEADSET, status,"MICROPHONE") ;
+-            updateBit(maskAndState, BIT_HDMI_AUDIO, status,"HDMI") ;
++            if (!mUseDevInputEventForAudioJack) {
++                updateBit(maskAndState, BIT_HEADSET_NO_MIC, status, "HEADPHONE");
++                updateBit(maskAndState, BIT_HEADSET, status, "MICROPHONE");
++            }
++            updateBit(maskAndState, BIT_HDMI_AUDIO, status, "HDMI");
+             updateBit(maskAndState, BIT_LINEOUT, status,"LINE-OUT") ;
+             if (LOG) Slog.v(TAG, "mask " + maskAndState[0] + " state " + maskAndState[1]);
+             return Pair.create(maskAndState[0],maskAndState[1]);
+diff --git a/services/core/java/com/android/server/display/ColorFade.java b/services/core/java/com/android/server/display/ColorFade.java
+index ec2b0c0a683..7214ac42864 100644
+--- a/services/core/java/com/android/server/display/ColorFade.java
++++ b/services/core/java/com/android/server/display/ColorFade.java
+@@ -338,10 +338,12 @@ final class ColorFade {
+                 destroyScreenshotTexture();
+                 destroyGLShaders();
+                 destroyGLBuffers();
+-                destroyEglSurface();
+             } finally {
+                 detachEglContext();
+             }
++            // Destroy the EGL surface only after detaching the context so legacy
++            // drivers (e.g. PowerVR SGX544MP2) release dequeued buffers cleanly.
++            destroyEglSurface();
+             // This is being called with no active context so shouldn't be
+             // needed but is safer to not change for now.
+             GLES20.glFlush();
+diff --git a/services/core/java/com/android/server/display/DisplayPowerController.java b/services/core/java/com/android/server/display/DisplayPowerController.java
+index f77f0e302aa..4fc5a998954 100644
+--- a/services/core/java/com/android/server/display/DisplayPowerController.java
++++ b/services/core/java/com/android/server/display/DisplayPowerController.java
+@@ -533,7 +533,8 @@ final class DisplayPowerController implements AutomaticBrightnessController.Call
+             }
+         }
+ 
+-        mColorFadeEnabled = !ActivityManager.isLowRamDeviceStatic();
++        mColorFadeEnabled = !ActivityManager.isLowRamDeviceStatic()
++                && !SystemProperties.getBoolean("ro.display.disable_color_fade", false);
+         mColorFadeFadesConfig = resources.getBoolean(
+                 com.android.internal.R.bool.config_animateScreenLights);
+ 
+diff --git a/services/core/java/com/android/server/location/gps_debug.conf b/services/core/java/com/android/server/location/gps_debug.conf
+index 34ce96f3c8b..debd644a3e7 100644
+--- a/services/core/java/com/android/server/location/gps_debug.conf
++++ b/services/core/java/com/android/server/location/gps_debug.conf
+@@ -1,52 +1,32 @@
+-# Sample file for use for on device debug override only
+-# Prefer frameworks/base/core/res/res/values/config.xml and
+-# frameworks/base/core/res/res/values-mcc*-mnc*/config.xml
++# GNSS/A-GPS defaults for ASUS Zenfone 5 (BCM2076B1 / Broadcom GLGPS)
++# Loaded by GnssConfiguration.java and GpsPsdsDownloader.java from /etc/gps_debug.conf
++
++NTP_SERVER=pool.ntp.org
++
++# Broadcom Long Term Orbit (LTO2) PSDS servers
++XTRA_SERVER_1=http://gllto.glpals.com/4day/glo/v2/latest/lto2.dat
++XTRA_SERVER_2=http://gllto1.glpals.com/7day/glo/v2/latest/lto2.dat
++XTRA_SERVER_3=http://gllto2.glpals.com/7day/glo/v2/latest/lto2.dat
+ 
+ ################################
+ ##### AGPS server settings #####
+ ################################
+-# FOR SUPL SUPPORT, set the following
+-# SUPL_HOST=supl.google.com or IP
+-# SUPL_PORT=7275
++SUPL_HOST=supl.google.com
++SUPL_PORT=7276
+ 
+-# supl version 2.0
+-# SUPL_VER=0x20000
++# SUPL version 1.0 (matches gps.xml SuplVersion="1")
++SUPL_VER=0x10000
+ 
+-#SUPL_MODE is a bit mask set in config.xml per carrier by default.
+-#If it is uncommented here, this value will overwrite the value from
+-#config.xml.
+-#MSA=0X2
+-#MSB=0X1
+-#SUPL_MODE=1
++# MSA=0x2 | MSB=0x1 -> enable both MSB and MSA
++SUPL_MODE=3
+ 
+ # Emergency SUPL, 1=enable, 0=disable
+-#SUPL_ES=0
+-
+-#Choose PDN for Emergency SUPL
+-#1 - Use emergency PDN
+-#0 - Use regular SUPL PDN for Emergency SUPL
+-#USE_EMERGENCY_PDN_FOR_EMERGENCY_SUPL=0
++SUPL_ES=0
++USE_EMERGENCY_PDN_FOR_EMERGENCY_SUPL=0
+ 
+ ####################################
+ #  LTE Positioning Profile Settings
+ ####################################
+-# 0: Enable RRLP on LTE(Default)
+-# 1: Enable LPP_User_Plane on LTE
+-# 2: Enable LPP_Control_Plane
+-# 3: Enable both LPP_User_Plane and LPP_Control_Plane
+ #LPP_PROFILE = 2
+-
+-##################################################
+-# Select Positioning Protocol on A-GLONASS system
+-##################################################
+-# 0x1: RRC CPlane
+-# 0x2: RRLP UPlane
+-# 0x4: LLP Uplane
+ #A_GLONASS_POS_PROTOCOL_SELECT = 0
+-
+-# Below bit mask configures how GPS functionalities
+-# should be locked when user turns off GPS on Settings
+-# Set bit 0x1 if MO GPS functionalities are to be locked
+-# Set bit 0x2 if NI GPS functionalities are to be locked
+-# default - non is locked for backward compatibility
+ #GPS_LOCK = 0
+diff --git a/services/core/java/com/android/server/policy/PhoneWindowManager.java b/services/core/java/com/android/server/policy/PhoneWindowManager.java
+index 28724e2ebe9..00c36ded1b5 100644
+--- a/services/core/java/com/android/server/policy/PhoneWindowManager.java
++++ b/services/core/java/com/android/server/policy/PhoneWindowManager.java
+@@ -360,7 +360,7 @@ public class PhoneWindowManager implements WindowManagerPolicy {
+     }
+ 
+     /** Amount of time (in milliseconds) to wait for windows drawn before powering on. */
+-    static final int WAITING_FOR_DRAWN_TIMEOUT = 1000;
++    static final int WAITING_FOR_DRAWN_TIMEOUT = 150;
+ 
+     /** Amount of time (in milliseconds) a toast window can be shown. */
+     public static final int TOAST_WINDOW_TIMEOUT = 3500; // 3.5 seconds
+diff --git a/services/core/java/com/android/server/timezonedetector/TimeZoneDetectorService.java b/services/core/java/com/android/server/timezonedetector/TimeZoneDetectorService.java
+index fc525840368..14be49f6479 100644
+--- a/services/core/java/com/android/server/timezonedetector/TimeZoneDetectorService.java
++++ b/services/core/java/com/android/server/timezonedetector/TimeZoneDetectorService.java
+@@ -60,6 +60,9 @@ public final class TimeZoneDetectorService extends ITimeZoneDetectorService.Stub
+             // Publish the binder service so it can be accessed from other (appropriately
+             // permissioned) processes.
+             publishBinderService(Context.TIME_ZONE_DETECTOR_SERVICE, service);
++            // Also publish locally so in-process system services (e.g. NetworkTimeUpdateService)
++            // can supply network/location-derived time zone fallback suggestions.
++            publishLocalService(TimeZoneDetectorService.class, service);
+         }
+     }
+ 
+@@ -110,6 +113,17 @@ public final class TimeZoneDetectorService extends ITimeZoneDetectorService.Stub
+         mHandler.post(() -> mTimeZoneDetectorStrategy.suggestTelephonyTimeZone(timeZoneSuggestion));
+     }
+ 
++    /**
++     * Suggests a network/location-derived time zone from inside {@code system_server}.
++     * Used as an automatic fallback when no SIM/telephony time zone signal is available.
++     */
++    public void suggestNetworkTimeZone(@NonNull String zoneId, @NonNull String debugInfo) {
++        Objects.requireNonNull(zoneId);
++        Objects.requireNonNull(debugInfo);
++
++        mHandler.post(() -> mTimeZoneDetectorStrategy.suggestNetworkTimeZone(zoneId, debugInfo));
++    }
++
+     @Override
+     protected void dump(@NonNull FileDescriptor fd, @NonNull PrintWriter pw,
+             @Nullable String[] args) {
+diff --git a/services/core/java/com/android/server/timezonedetector/TimeZoneDetectorStrategy.java b/services/core/java/com/android/server/timezonedetector/TimeZoneDetectorStrategy.java
+index e0b3ad526f3..c8b370231a4 100644
+--- a/services/core/java/com/android/server/timezonedetector/TimeZoneDetectorStrategy.java
++++ b/services/core/java/com/android/server/timezonedetector/TimeZoneDetectorStrategy.java
+@@ -50,6 +50,12 @@ public interface TimeZoneDetectorStrategy {
+      */
+     void suggestTelephonyTimeZone(@NonNull TelephonyTimeZoneSuggestion suggestion);
+ 
++    /**
++     * Suggests a time zone for the device derived from network/location geolocation (used as
++     * an automatic fallback when no usable telephony time zone suggestion is available).
++     */
++    default void suggestNetworkTimeZone(@NonNull String zoneId, @NonNull String debugInfo) {}
++
+     /**
+      * Called when there has been a change to the automatic time zone detection setting.
+      */
+diff --git a/services/core/java/com/android/server/timezonedetector/TimeZoneDetectorStrategyImpl.java b/services/core/java/com/android/server/timezonedetector/TimeZoneDetectorStrategyImpl.java
+index d318b1a4732..64d49cfc68b 100644
+--- a/services/core/java/com/android/server/timezonedetector/TimeZoneDetectorStrategyImpl.java
++++ b/services/core/java/com/android/server/timezonedetector/TimeZoneDetectorStrategyImpl.java
+@@ -91,7 +91,7 @@ public final class TimeZoneDetectorStrategyImpl implements TimeZoneDetectorStrat
+     private static final String LOG_TAG = "TimeZoneDetectorStrategy";
+     private static final boolean DBG = false;
+ 
+-    @IntDef({ ORIGIN_TELEPHONY, ORIGIN_MANUAL })
++    @IntDef({ ORIGIN_TELEPHONY, ORIGIN_MANUAL, ORIGIN_NETWORK })
+     @Retention(RetentionPolicy.SOURCE)
+     public @interface Origin {}
+ 
+@@ -103,6 +103,10 @@ public final class TimeZoneDetectorStrategyImpl implements TimeZoneDetectorStrat
+     @Origin
+     private static final int ORIGIN_MANUAL = 2;
+ 
++    /** Used when a time zone originated from network/location geolocation fallback. */
++    @Origin
++    private static final int ORIGIN_NETWORK = 3;
++
+     /**
+      * The abstract score for an empty or invalid telephony suggestion.
+      *
+@@ -185,6 +189,14 @@ public final class TimeZoneDetectorStrategyImpl implements TimeZoneDetectorStrat
+     private ArrayMapWithHistory<Integer, QualifiedTelephonyTimeZoneSuggestion>
+             mSuggestionBySlotIndex = new ArrayMapWithHistory<>(KEEP_SUGGESTION_HISTORY_SIZE);
+ 
++    @GuardedBy("this")
++    @Nullable
++    private String mLastNetworkTimeZoneId;
++
++    @GuardedBy("this")
++    @Nullable
++    private String mLastNetworkTimeZoneDebugInfo;
++
+     /**
+      * Creates a new instance of {@link TimeZoneDetectorStrategyImpl}.
+      */
+@@ -229,6 +241,25 @@ public final class TimeZoneDetectorStrategyImpl implements TimeZoneDetectorStrat
+         doAutoTimeZoneDetection(reason);
+     }
+ 
++    @Override
++    public synchronized void suggestNetworkTimeZone(
++            @NonNull String zoneId, @NonNull String debugInfo) {
++        Objects.requireNonNull(zoneId);
++        Objects.requireNonNull(debugInfo);
++
++        if (DBG) {
++            Slog.d(LOG_TAG, "Network/location time zone suggestion received. zoneId=" + zoneId
++                    + ", debugInfo=" + debugInfo);
++        }
++
++        mLastNetworkTimeZoneId = zoneId;
++        mLastNetworkTimeZoneDebugInfo = debugInfo;
++
++        String reason = "New network/location time zone suggested. zoneId=" + zoneId
++                + ", debugInfo=" + debugInfo;
++        doAutoTimeZoneDetection(reason);
++    }
++
+     private static int scoreTelephonySuggestion(@NonNull TelephonyTimeZoneSuggestion suggestion) {
+         int score;
+         if (suggestion.getZoneId() == null) {
+@@ -266,42 +297,40 @@ public final class TimeZoneDetectorStrategyImpl implements TimeZoneDetectorStrat
+         QualifiedTelephonyTimeZoneSuggestion bestTelephonySuggestion =
+                 findBestTelephonySuggestion();
+ 
+-        // Work out what to do with the best suggestion.
+-        if (bestTelephonySuggestion == null) {
+-            // There is no telephony suggestion available at all. Become un-opinionated.
+-            if (DBG) {
+-                Slog.d(LOG_TAG, "Could not determine time zone: No best telephony suggestion."
+-                        + " detectionReason=" + detectionReason);
+-            }
+-            return;
+-        }
+-
+-        boolean suggestionGoodEnough =
+-                bestTelephonySuggestion.score >= TELEPHONY_SCORE_USAGE_THRESHOLD;
+-        if (!suggestionGoodEnough) {
+-            if (DBG) {
+-                Slog.d(LOG_TAG, "Best suggestion not good enough."
+-                        + " bestTelephonySuggestion=" + bestTelephonySuggestion
+-                        + ", detectionReason=" + detectionReason);
++        // Work out what to do with the best telephony suggestion first (SIM/NITZ takes priority).
++        if (bestTelephonySuggestion != null
++                && bestTelephonySuggestion.score >= TELEPHONY_SCORE_USAGE_THRESHOLD) {
++            // Paranoia: Every suggestion above the SCORE_USAGE_THRESHOLD should have a non-null
++            // time zone ID.
++            String newZoneId = bestTelephonySuggestion.suggestion.getZoneId();
++            if (newZoneId != null) {
++                String cause = "Found good suggestion."
++                        + ", bestTelephonySuggestion=" + bestTelephonySuggestion
++                        + ", detectionReason=" + detectionReason;
++                setDeviceTimeZoneIfRequired(ORIGIN_TELEPHONY, newZoneId, cause);
++                return;
+             }
+-            return;
+-        }
+-
+-        // Paranoia: Every suggestion above the SCORE_USAGE_THRESHOLD should have a non-null time
+-        // zone ID.
+-        String newZoneId = bestTelephonySuggestion.suggestion.getZoneId();
+-        if (newZoneId == null) {
+             Slog.w(LOG_TAG, "Empty zone suggestion scored higher than expected. This is an error:"
+                     + " bestTelephonySuggestion=" + bestTelephonySuggestion
+                     + " detectionReason=" + detectionReason);
++        }
++
++        // Fall back to network/location-derived time zone when no usable telephony signal exists
++        // (e.g. Wi-Fi only / no SIM / RIL without cell-info NITZ).
++        if (mLastNetworkTimeZoneId != null) {
++            String cause = "No usable telephony suggestion; using network/location fallback."
++                    + " zoneId=" + mLastNetworkTimeZoneId
++                    + ", debugInfo=" + mLastNetworkTimeZoneDebugInfo
++                    + ", detectionReason=" + detectionReason;
++            setDeviceTimeZoneIfRequired(ORIGIN_NETWORK, mLastNetworkTimeZoneId, cause);
+             return;
+         }
+ 
+-        String zoneId = bestTelephonySuggestion.suggestion.getZoneId();
+-        String cause = "Found good suggestion."
+-                + ", bestTelephonySuggestion=" + bestTelephonySuggestion
+-                + ", detectionReason=" + detectionReason;
+-        setDeviceTimeZoneIfRequired(ORIGIN_TELEPHONY, zoneId, cause);
++        if (DBG) {
++            Slog.d(LOG_TAG, "Could not determine time zone: No usable telephony or network"
++                    + " suggestion. bestTelephonySuggestion=" + bestTelephonySuggestion
++                    + ", detectionReason=" + detectionReason);
++        }
+     }
+ 
+     @GuardedBy("this")
+@@ -446,6 +475,9 @@ public final class TimeZoneDetectorStrategyImpl implements TimeZoneDetectorStrat
+         ipw.increaseIndent(); // level 2
+         mSuggestionBySlotIndex.dump(ipw);
+         ipw.decreaseIndent(); // level 2
++
++        ipw.println("Last network/location time zone suggestion: zoneId=" + mLastNetworkTimeZoneId
++                + ", debugInfo=" + mLastNetworkTimeZoneDebugInfo);
+         ipw.decreaseIndent(); // level 1
+         ipw.flush();
+     }
