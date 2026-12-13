@@ -244,9 +244,11 @@ jobs:
           unset JAVA_HOME
           export BUILD_NUMBER="eng.${BUILD_USERNAME}.$(date -u +%Y%m%d.%H%M%S)"
 
-          # Keep nounset disabled across Android envsetup/lunch/mka (envsetup.sh references unset $TOP)
-          set +u
+          # Keep -e and -u disabled across Android envsetup.sh (crDroid's envsetup.sh runs `which ccache` which returns 1 when ccache is absent, and references unset $TOP)
+          set +eu
           source build/envsetup.sh
+          export USE_CCACHE="${{ steps.paths.outputs.use_ccache }}"
+          set -e
           lunch "lineage_T00F-${BUILD_TYPE}"
 
           if [ "${{ inputs.clean_build }}" = "true" ]; then
