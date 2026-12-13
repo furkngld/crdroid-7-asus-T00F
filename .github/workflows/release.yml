@@ -173,15 +173,22 @@ jobs:
           if [ ! -d .repo ]; then
             repo init --depth=1 -u https://github.com/crdroidandroid/android.git -b 11.0 -g default,-darwin,-mips
           fi
-          # Skip optional 2 GB GitLab clang-latest kernel toolchain (T00F kernel uses GCC 4.9; Soong uses clang-r383902b1)
+          # Skip optional 2 GB GitLab clang-latest + unused non-x86 WebViews, emulators, ARM64 prebuilt kernel & MinGW
           mkdir -p .repo/local_manifests
           cat <<'EOF' > .repo/local_manifests/t00f_trim.xml
           <?xml version="1.0" encoding="UTF-8"?>
           <manifest>
             <remove-project name="crdroidandroid/android_prebuilts_clang_host_linux-x86_clang-r445002" />
+            <remove-project name="LineageOS/android_external_chromium-webview_prebuilt_arm" />
+            <remove-project name="LineageOS/android_external_chromium-webview_prebuilt_arm64" />
+            <remove-project name="LineageOS/android_external_chromium-webview_prebuilt_x86_64" />
+            <remove-project name="kernel/prebuilts/4.19/arm64" />
+            <remove-project name="platform/prebuilts/android-emulator" />
+            <remove-project name="platform/prebuilts/gcc/linux-x86/host/x86_64-w64-mingw32-4.8" />
+            <remove-project name="platform/prebuilts/qemu-kernel" />
           </manifest>
           EOF
-          repo sync -c --no-tags --no-clone-bundle --optimized-fetch --prune --force-sync -j"$(nproc)"
+          repo sync -c --no-tags --no-clone-bundle --optimized-fetch --prune --force-sync -j12
           # Pull Git LFS blob ONLY for x86 SystemWebView APK (skips arm/arm64/x86_64 to save ~500 MB)
           WEBVIEW_DIR="$CRDROID_DIR/external/chromium-webview/prebuilt/x86"
           git -C "$WEBVIEW_DIR" lfs install --local
@@ -221,12 +228,22 @@ jobs:
 
           bash "$REPO_DIR/scripts/apply-patches.sh" "$CRDROID_DIR"
 
-          # On ephemeral GitHub-hosted runners, reclaim ~16+ GB before compiling
+          # On ephemeral GitHub-hosted runners, reclaim ~25 GB before compiling (.repo + 9 unused legacy Clang dirs)
           if [ "${RUNNER_ENVIRONMENT:-}" != "self-hosted" ]; then
             rm -rf "$CRDROID_DIR/.repo"
-            # Add a 4GB swapfile if >=74GB disk is free so Java/Soong RAM spikes cannot OOM
+            rm -rf \
+              "$CRDROID_DIR/prebuilts/clang/host/linux-x86/clang-r383902" \
+              "$CRDROID_DIR/prebuilts/clang/host/linux-x86/clang-r377782d" \
+              "$CRDROID_DIR/prebuilts/clang/host/linux-x86/clang-r377782c" \
+              "$CRDROID_DIR/prebuilts/clang/host/linux-x86/clang-r377782b" \
+              "$CRDROID_DIR/prebuilts/clang/host/linux-x86/clang-r370808b" \
+              "$CRDROID_DIR/prebuilts/clang/host/linux-x86/clang-r370808" \
+              "$CRDROID_DIR/prebuilts/clang/host/linux-x86/clang-r365631c" \
+              "$CRDROID_DIR/prebuilts/clang/host/linux-x86/clang-r353983c1" \
+              "$CRDROID_DIR/prebuilts/clang/host/linux-x86/clang-r353983c"
+            # Add a 4GB swapfile if >=70GB disk is free so Java/Soong RAM spikes cannot OOM
             AVAIL_GB=$(df -BG "$CRDROID_DIR" | awk 'NR==2 {gsub(/G/,"",$4); print $4}')
-            if [ "${AVAIL_GB:-0}" -ge 74 ]; then
+            if [ "${AVAIL_GB:-0}" -ge 70 ]; then
               sudo fallocate -l 4G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile && sudo swapon /swapfile || true
             fi
             free -h
@@ -275,11 +292,28 @@ jobs:
             mka installclean
           fi
 
+          set +e
           mka bacon -j"$JOBS"
+          BUILD_RC=$?
+          set -e
           set -u
-          [ -n "${CCACHE_EXEC:-}" ] && ccache -s || true
-
+          if [ -n "${CCACHE_EXEC:-}" ]; then
+            ccache -s || true
+            CCACHE_MB=$(du -sm "$CCACHE_DIR" | awk '{print $1}')
+            echo "ccache directory size: ${CCACHE_MB} MB"
+            if [ "${CCACHE_MB:-0}" -gt 10 ]; then
+              echo "has_cache=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "has_cache=false" >> "$GITHUB_OUTPUT"
+            fi
+          else
+            echo "has_cache=false" >> "$GITHUB_OUTPUT"
+          fi
           df -h || true
+          if [ "$BUILD_RC" -ne 0 ]; then
+            echo "ERROR: mka bacon failed with exit code $BUILD_RC" >&2
+            exit "$BUILD_RC"
+          fi
           PRODUCT_OUT_DIR="$CRDROID_DIR/out/target/product/T00F"
           ROM_ZIP="$(ls -1t "$PRODUCT_OUT_DIR"/crDroidAndroid-11.0-*-T00F-*.zip 2>/dev/null | head -n 1 || true)"
           if [ -z "$ROM_ZIP" ] || [ ! -f "$ROM_ZIP" ]; then
@@ -336,7 +370,7 @@ jobs:
           echo "zip_name=$ZIP_NAME" >> "$GITHUB_OUTPUT"
 
       - name: Save ccache to GitHub Actions cache (GitHub-hosted)
-        if: always() && runner.environment == 'github-hosted' && steps.build.outcome != 'skipped'
+        if: always() && runner.environment == 'github-hosted' && steps.build.outputs.has_cache == 'true'
         uses: actions/cache/save@v4
         with:
           path: /tmp/ccache-crdroid7
