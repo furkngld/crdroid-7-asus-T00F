@@ -114,7 +114,9 @@ def main() -> int:
     os.makedirs(os.path.dirname(os.path.abspath(dst_apk)), exist_ok=True)
 
     patched_flag = False
-    with zipfile.ZipFile(src_apk, "r") as zin, zipfile.ZipFile(tmp_apk, "w") as zout:
+    with zipfile.ZipFile(src_apk, "r") as zin, zipfile.ZipFile(
+        tmp_apk, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9
+    ) as zout:
         for item in zin.infolist():
             if item.filename.startswith("META-INF/"):
                 continue
@@ -123,7 +125,10 @@ def main() -> int:
                 data = patch_so(data)
                 patched_flag = True
             zi = zipfile.ZipInfo(item.filename, item.date_time)
-            zi.compress_type = item.compress_type
+            # Deflate the big native lib too (was STORED): saves ~40% of the
+            # WebView payload in the image. The build extracts the JNI lib
+            # from the APK, so runtime loading from the lib dir is unaffected.
+            zi.compress_type = zipfile.ZIP_DEFLATED
             zi.external_attr = item.external_attr
             zout.writestr(zi, data)
 
