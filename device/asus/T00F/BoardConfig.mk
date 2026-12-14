@@ -121,6 +121,7 @@ endif
 DEXPREOPT_GENERATE_APEX_IMAGE := false
 DEXPREOPT_USE_APEX_IMAGE := false
 WITH_DEXPREOPT_BOOT_IMG_AND_SYSTEM_SERVER_ONLY := true
+WITH_DEXPREOPT_DEBUG_INFO := false
 DONT_UNCOMPRESS_PRIV_APPS_DEXS := true
 
 # Saltwell Atom Z2560 has no SSE4.2 (supports up to SSSE3).
@@ -212,11 +213,10 @@ BOARD_CACHEIMAGE_FILE_SYSTEM_TYPE := ext4
 BOARD_USERDATAIMAGE_PARTITION_SIZE := 5277466624 ##5277483008 - 16384 // 5033MB
 BOARD_CACHEIMAGE_PARTITION_SIZE := 519045120 # // 495MB
 BOARD_SYSTEMIMAGE_PARTITION_SIZE := 1320157184 # // 1259MB
-# Squashfs+LZ4 system image: full ext4 system tree is ~1332MB and overflows the
-# 1259MB partition; squashfs compresses at rest without removing any packages.
-# Kernel has CONFIG_SQUASHFS=y + CONFIG_SQUASHFS_LZ4=y (lineage_T00F_defconfig).
-BOARD_SYSTEMIMAGE_FILE_SYSTEM_TYPE := squashfs
-BOARD_SYSTEMIMAGE_SQUASHFS_COMPRESSOR := lz4
+BOARD_SYSTEMIMAGE_FILE_SYSTEM_TYPE := ext4
+# /system has ~5k files; tightening inode count from ~82k default to 12288
+# reclaims ~18 MiB of unused ext4 inode table space with >2x headroom.
+BOARD_SYSTEMIMAGE_EXTFS_INODE_COUNT := 12288
 BOARD_FLASH_BLOCK_SIZE := 131072
 
 # PowerHAL

@@ -125,10 +125,14 @@ def main() -> int:
                 data = patch_so(data)
                 patched_flag = True
             zi = zipfile.ZipInfo(item.filename, item.date_time)
-            # Deflate the big native lib too (was STORED): saves ~40% of the
-            # WebView payload in the image. The build extracts the JNI lib
-            # from the APK, so runtime loading from the lib dir is unaffected.
-            zi.compress_type = zipfile.ZIP_DEFLATED
+            # Preserve STORED entries (libwebviewchromium.so requires page-aligned
+            # uncompressed mmap for extractNativeLibs=false, icudtl.dat/*.pak use
+            # AssetManager.openFd(), resources.arsc must stay STORED on API 30+).
+            # Deflate classes.dex and already-compressed entries at level 9.
+            if item.filename.endswith(".dex"):
+                zi.compress_type = zipfile.ZIP_DEFLATED
+            else:
+                zi.compress_type = item.compress_type
             zi.external_attr = item.external_attr
             zout.writestr(zi, data)
 
