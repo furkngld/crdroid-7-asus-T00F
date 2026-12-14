@@ -32,6 +32,7 @@ declare -A PATCH_MAP=(
     ["packages/apps/Settings"]="packages-apps-Settings.patch"
     ["packages/apps/Snap"]="packages-apps-Snap.patch"
     ["packages/modules/NetworkStack"]="packages-modules-NetworkStack.patch"
+    ["packages/services/Mms"]="packages-services-Mms.patch"
     ["system/core"]="system-core.patch"
     ["system/libhidl"]="system-libhidl.patch"
     ["system/libhwbinder"]="system-libhwbinder.patch"
